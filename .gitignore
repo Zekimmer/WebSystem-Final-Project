@@ -1,0 +1,13 @@
+# Claude Code working directory
+.claude/
+
+# Files generated during development (keep locally)
+students_sample_import.csv
+OMNHS_Canteen_Documentation.md
+
+# Database export (keep locally, don't commit sensitive data)
+omnhs_db.sql
+
+# Large binary/archive files (keep locally)
+*.zip
+*.pdf
