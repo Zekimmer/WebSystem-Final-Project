@@ -1,0 +1,12 @@
+# Optional one-click deploy config for Render (New + -> Blueprint -> point at
+# this repo). If Render's Blueprint parser doesn't pick this up cleanly,
+# just create the web service manually instead -- see laravel-canteen/DEPLOY.md
+# for that walkthrough; the manual path doesn't depend on this file at all.
+services:
+  - type: web
+    name: websystem-canteen-demo
+    runtime: docker
+    rootDir: laravel-canteen
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /login
