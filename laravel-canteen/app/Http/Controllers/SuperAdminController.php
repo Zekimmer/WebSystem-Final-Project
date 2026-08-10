@@ -295,6 +295,8 @@ class SuperAdminController extends Controller
         }
 
         $old = DB::table($cfg['table'])->where('id', $id)->first();
+        abort_if(!$old, 404);
+
         DB::table($cfg['table'])->where('id', $id)->update($data);
 
         DB::table('loginusers')->where('Username', $old->{$cfg['id']})->where('Role', $cfg['role'])->update([

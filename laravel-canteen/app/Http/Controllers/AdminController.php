@@ -11,7 +11,7 @@ class AdminController extends Controller
     public function dashboard()
     {
         $today = now()->toDateString();
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         $ordersQ = DB::table('orders')->whereDate('created_at', $today);
         if ($canteen) {
@@ -46,7 +46,7 @@ class AdminController extends Controller
 
     public function menu()
     {
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         if ($canteen) {
             // Items this canteen currently offers
@@ -87,7 +87,7 @@ class AdminController extends Controller
 
     public function createMenu()
     {
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
         return view('admin.menu-form', ['item' => null, 'canteen' => $canteen]);
     }
 
@@ -104,7 +104,7 @@ class AdminController extends Controller
             'image_url' => $image,
         ]);
 
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
         if ($canteen) {
             DB::table('canteen_menu_items')->insertOrIgnore([
                 'canteen_id'   => $canteen->id,
@@ -123,7 +123,7 @@ class AdminController extends Controller
             'stock'        => ['required', 'integer', 'min:0'],
         ]);
 
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
         if (!$canteen) {
             return back()->with('error', 'You are not assigned to a canteen.');
         }
@@ -141,7 +141,7 @@ class AdminController extends Controller
         $item = DB::table('menu_items')->where('id', $id)->first();
         abort_if(!$item, 404);
 
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
         if ($canteen) {
             $cmi = DB::table('canteen_menu_items')
                 ->where('canteen_id', $canteen->id)
@@ -172,7 +172,7 @@ class AdminController extends Controller
 
         DB::table('menu_items')->where('id', $id)->update($update);
 
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
         if ($canteen) {
             DB::table('canteen_menu_items')
                 ->where('canteen_id', $canteen->id)
@@ -185,7 +185,7 @@ class AdminController extends Controller
 
     public function deleteMenu(int $id)
     {
-        $canteen = $this->staffCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         if ($canteen) {
             // Remove from this canteen only — keep the global item
@@ -200,8 +200,15 @@ class AdminController extends Controller
         try {
             DB::table('menu_items')->where('id', $id)->delete();
             return back()->with('success', 'Menu item deleted.');
-        } catch (\Throwable) {
-            return back()->with('error', 'Cannot delete: item is used in existing orders.');
+        } catch (\Illuminate\Database\QueryException $e) {
+            // SQLSTATE 23000 = integrity constraint violation (e.g. a foreign
+            // key from order_items still references this item). Any other
+            // database error is a real failure and should surface normally
+            // instead of being mislabeled as "used in existing orders".
+            if ($e->getCode() === '23000') {
+                return back()->with('error', 'Cannot delete: item is used in existing orders.');
+            }
+            throw $e;
         }
     }
 
@@ -241,20 +248,6 @@ class AdminController extends Controller
         return back()->with('success', 'Schedule entry removed.');
     }
 
-    private function staffCanteen(): ?object
-    {
-        $user = Canteen::user();
-        if (!$user) {
-            return null;
-        }
-
-        $employee = DB::table('employees')->where('employee_id', $user['username'])->first();
-        if (!$employee || !$employee->canteen_id) {
-            return null;
-        }
-
-        return DB::table('canteens')->where('id', $employee->canteen_id)->first();
-    }
 
     private function validateMenu(Request $request): array
     {

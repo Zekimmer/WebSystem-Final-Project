@@ -13,7 +13,7 @@ class EmployeeController extends Controller
         Canteen::expireUnpaidOrders();
 
         $today   = now()->toDateString();
-        $canteen = $this->employeeCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         $ordersQ = DB::table('orders')->whereDate('created_at', $today);
         if ($canteen) {
@@ -56,7 +56,7 @@ class EmployeeController extends Controller
     {
         Canteen::expireUnpaidOrders();
 
-        $canteen = $this->employeeCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         $orders = DB::table('orders')
             ->when($request->integer('order_id'), fn ($q, $id) => $q->where('id', $id))
@@ -71,7 +71,7 @@ class EmployeeController extends Controller
 
     public function pos()
     {
-        $canteen = $this->employeeCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         if ($canteen) {
             $items = DB::table('canteen_menu_items')
@@ -104,7 +104,7 @@ class EmployeeController extends Controller
             'items'         => ['required', 'array'],
         ]);
 
-        $canteen = $this->employeeCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         $orderId = DB::transaction(function () use ($data, $canteen) {
             $orderId = DB::table('orders')->insertGetId([
@@ -155,10 +155,12 @@ class EmployeeController extends Controller
 
     public function markPaid(int $id)
     {
-        $canteen = $this->employeeCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         $transactionId = DB::transaction(function () use ($id, $canteen) {
-            $order = DB::table('orders')->where('id', $id)->where('status', 'pending')->lockForUpdate()->first();
+            $order = DB::table('orders')->where('id', $id)->where('status', 'pending')
+                ->when($canteen, fn ($q) => $q->where('canteen_id', $canteen->id))
+                ->lockForUpdate()->first();
             if (!$order) {
                 return null;
             }
@@ -228,32 +230,60 @@ class EmployeeController extends Controller
 
     public function markPreparing(int $id)
     {
-        DB::table('orders')->where('id', $id)->where('status', 'pending')->update(['status' => 'preparing', 'updated_at' => now()]);
+        $canteen = Canteen::employeeCanteen();
+        $updated = DB::table('orders')->where('id', $id)->where('status', 'pending')
+            ->when($canteen, fn ($q) => $q->where('canteen_id', $canteen->id))
+            ->update(['status' => 'preparing', 'updated_at' => now()]);
+
+        if (!$updated) {
+            return back()->with('error', "Order #{$id} not found or cannot be updated.");
+        }
         return back()->with('success', "Order #{$id} marked as preparing.");
     }
 
     public function markReady(int $id)
     {
-        DB::table('orders')->where('id', $id)->where('status', 'preparing')->update(['status' => 'ready', 'updated_at' => now()]);
+        $canteen = Canteen::employeeCanteen();
+        $updated = DB::table('orders')->where('id', $id)->where('status', 'preparing')
+            ->when($canteen, fn ($q) => $q->where('canteen_id', $canteen->id))
+            ->update(['status' => 'ready', 'updated_at' => now()]);
+
+        if (!$updated) {
+            return back()->with('error', "Order #{$id} not found or cannot be updated.");
+        }
         return back()->with('success', "Order #{$id} is ready for pickup.");
     }
 
     public function markCompleted(int $id)
     {
-        DB::table('orders')->where('id', $id)->where('status', 'ready')->update(['status' => 'completed', 'pickup_time' => now(), 'updated_at' => now()]);
+        $canteen = Canteen::employeeCanteen();
+        $updated = DB::table('orders')->where('id', $id)->where('status', 'ready')
+            ->when($canteen, fn ($q) => $q->where('canteen_id', $canteen->id))
+            ->update(['status' => 'completed', 'pickup_time' => now(), 'updated_at' => now()]);
+
+        if (!$updated) {
+            return back()->with('error', "Order #{$id} not found or cannot be updated.");
+        }
         return back()->with('success', "Order #{$id} completed.");
     }
 
     public function cancel(int $id)
     {
-        DB::table('orders')->where('id', $id)->whereIn('status', ['pending', 'preparing'])->update(['status' => 'cancelled', 'updated_at' => now()]);
+        $canteen = Canteen::employeeCanteen();
+        $updated = DB::table('orders')->where('id', $id)->whereIn('status', ['pending', 'preparing'])
+            ->when($canteen, fn ($q) => $q->where('canteen_id', $canteen->id))
+            ->update(['status' => 'cancelled', 'updated_at' => now()]);
+
+        if (!$updated) {
+            return back()->with('error', "Order #{$id} not found or cannot be cancelled.");
+        }
         return back()->with('success', 'Order cancelled.');
     }
 
     public function dailySales(Request $request)
     {
         $date    = $request->input('date', now()->toDateString());
-        $canteen = $this->employeeCanteen();
+        $canteen = Canteen::employeeCanteen();
 
         $orders = DB::table('orders')
             ->whereDate('created_at', $date)
@@ -269,6 +299,16 @@ class EmployeeController extends Controller
 
     public function details(int $id)
     {
+        $canteen = Canteen::employeeCanteen();
+
+        $visible = DB::table('orders')->where('id', $id)
+            ->when($canteen, fn ($q) => $q->where('canteen_id', $canteen->id))
+            ->exists();
+
+        if (!$visible) {
+            return response()->json(['message' => 'Not found.'], 404);
+        }
+
         $lines = DB::table('order_items')
             ->join('menu_items', 'menu_items.id', '=', 'order_items.item_id')
             ->where('order_items.order_id', $id)
@@ -338,18 +378,4 @@ class EmployeeController extends Controller
             ->sum(DB::raw('order_items.quantity * menu_items.price'));
     }
 
-    private function employeeCanteen(): ?object
-    {
-        $user = Canteen::user();
-        if (!$user) {
-            return null;
-        }
-
-        $employee = DB::table('employees')->where('employee_id', $user['username'])->first();
-        if (!$employee || !$employee->canteen_id) {
-            return null;
-        }
-
-        return DB::table('canteens')->where('id', $employee->canteen_id)->first();
-    }
 }

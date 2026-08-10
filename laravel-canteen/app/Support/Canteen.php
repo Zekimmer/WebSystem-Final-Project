@@ -41,6 +41,27 @@ class Canteen
         return $person ? trim($person->first_name.' '.$person->last_name) : $username;
     }
 
+    /**
+     * The canteen a Staff account is assigned to, or null if unassigned
+     * (unassigned employees see/act on data across all canteens).
+     * Was previously duplicated as a private method in both
+     * EmployeeController and AdminController.
+     */
+    public static function employeeCanteen(): ?object
+    {
+        $user = self::user();
+        if (!$user) {
+            return null;
+        }
+
+        $employee = DB::table('employees')->where('employee_id', $user['username'])->first();
+        if (!$employee || !$employee->canteen_id) {
+            return null;
+        }
+
+        return DB::table('canteens')->where('id', $employee->canteen_id)->first();
+    }
+
     public static function personId(string $username, string $role): ?int
     {
         $map = [

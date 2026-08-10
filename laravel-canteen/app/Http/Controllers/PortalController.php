@@ -72,7 +72,11 @@ class PortalController extends Controller
             return back()->with('error', 'Could not identify your account.');
         }
 
-        $canteenId = $data['canteen_id'] ?: null;
+        // ?? (not ?:) matters here: 'canteen_id' is validated as nullable, so
+        // it's simply absent from $data whenever the request omits it, and
+        // ?: still triggers an undefined-array-key warning on a missing key
+        // where ?? does not.
+        $canteenId = $data['canteen_id'] ?? null;
         $item      = DB::table('menu_items')->where('id', $data['item_id'])->first();
 
         // Check stock — use canteen-specific stock if assigned, else global stock
@@ -154,10 +158,17 @@ class PortalController extends Controller
 
     public function updateOrderItem(Request $request, int $id)
     {
+        [$ownerColumn, $personId] = $this->currentOwner();
+
+        if (!$ownerColumn || !$personId) {
+            return back()->with('error', 'Order item not found or cannot be edited.');
+        }
+
         $quantity = max(0, (int) $request->input('quantity'));
         $line = DB::table('order_items')->join('orders', 'orders.id', '=', 'order_items.order_id')
             ->where('order_items.id', $id)
             ->where('orders.status', 'draft')
+            ->where("orders.$ownerColumn", $personId)
             ->select('order_items.*')
             ->first();
 
@@ -176,6 +187,23 @@ class PortalController extends Controller
 
     public function removeOrderItem(int $id)
     {
+        [$ownerColumn, $personId] = $this->currentOwner();
+
+        if (!$ownerColumn || !$personId) {
+            return back()->with('error', 'Item not found or cannot be removed.');
+        }
+
+        $line = DB::table('order_items')->join('orders', 'orders.id', '=', 'order_items.order_id')
+            ->where('order_items.id', $id)
+            ->where('orders.status', 'draft')
+            ->where("orders.$ownerColumn", $personId)
+            ->select('order_items.*')
+            ->first();
+
+        if (!$line) {
+            return back()->with('error', 'Item not found or cannot be removed.');
+        }
+
         DB::table('order_items')->where('id', $id)->delete();
 
         return back()->with('success', 'Item removed.');
@@ -183,6 +211,16 @@ class PortalController extends Controller
 
     public function confirm(Request $request, int $id)
     {
+        [$ownerColumn, $personId] = $this->currentOwner();
+
+        $order = ($ownerColumn && $personId)
+            ? DB::table('orders')->where('id', $id)->where($ownerColumn, $personId)->where('status', 'draft')->first()
+            : null;
+
+        if (!$order) {
+            return back()->with('error', 'Order not found or cannot be confirmed.');
+        }
+
         $hasItems = DB::table('order_items')->where('order_id', $id)->exists();
 
         if (!$hasItems) {
@@ -207,9 +245,13 @@ class PortalController extends Controller
     {
         Canteen::expireUnpaidOrders();
 
-        $user = Canteen::user();
-        $personId = Canteen::personId($user['username'], $user['role']);
-        $ownerColumn = $user['role'] === 'Student' ? 'student_id' : 'teacher_id';
+        [$ownerColumn, $personId] = $this->currentOwner();
+
+        if (!$ownerColumn || !$personId) {
+            $expiryLabel = Canteen::orderExpiryLabel();
+            $orders = collect();
+            return view('portal.orders', compact('orders', 'status', 'expiryLabel'));
+        }
 
         $orders = DB::table('orders')
             ->where($ownerColumn, $personId)
@@ -230,6 +272,18 @@ class PortalController extends Controller
 
     public function details(int $id)
     {
+        // This is a student/teacher-facing endpoint (unlike EmployeeController::details,
+        // which is scoped to canteen staff) -- it must not leak another person's order.
+        [$ownerColumn, $personId] = $this->currentOwner();
+
+        $owns = ($ownerColumn && $personId)
+            ? DB::table('orders')->where('id', $id)->where($ownerColumn, $personId)->exists()
+            : false;
+
+        if (!$owns) {
+            return response()->json(['message' => 'Not found.'], 404);
+        }
+
         $lines = DB::table('order_items')
             ->join('menu_items', 'menu_items.id', '=', 'order_items.item_id')
             ->where('order_items.order_id', $id)
@@ -239,15 +293,34 @@ class PortalController extends Controller
         return response()->json(['items' => $lines, 'total' => Canteen::orderTotal($id)]);
     }
 
-    private function currentDraftOrder(): ?object
+    /**
+     * The (column, id) pair identifying which orders the logged-in user owns.
+     * Only Student and Teacher accounts own personal orders through the portal
+     * (Staff place orders via the POS in EmployeeController instead), so this
+     * returns [null, null] for any other role.
+     *
+     * @return array{0: ?string, 1: ?int}
+     */
+    private function currentOwner(): array
     {
         $user = Canteen::user();
         if (!in_array($user['role'], ['Student', 'Teacher'], true)) {
-            return null;
+            return [null, null];
         }
 
         $personId = Canteen::personId($user['username'], $user['role']);
         $ownerColumn = $user['role'] === 'Student' ? 'student_id' : 'teacher_id';
+
+        return [$ownerColumn, $personId];
+    }
+
+    private function currentDraftOrder(): ?object
+    {
+        [$ownerColumn, $personId] = $this->currentOwner();
+
+        if (!$ownerColumn || !$personId) {
+            return null;
+        }
 
         return DB::table('orders')->where($ownerColumn, $personId)->where('status', 'draft')->latest('created_at')->first();
     }
